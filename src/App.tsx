@@ -23,6 +23,7 @@ import {
   AspectRatio,
   CameraKeyframe,
   EasingType,
+  ExportResolution,
   ProjectState,
   SceneLayer,
 } from './types';
@@ -46,6 +47,7 @@ interface UploadedPngAsset {
 
 export function App() {
   const [mode, setMode] = useState<'cutout' | 'stage'>('stage');
+  const [mobileStagePane, setMobileStagePane] = useState<'stage' | 'layers' | 'edit'>('stage');
   const [project, setProject] = useState<ProjectState>(() => createInitialDemoProject());
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>('layer-p2');
   const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>('kf-0');
@@ -54,6 +56,7 @@ export function App() {
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number>(0);
+  const [exportRes, setExportRes] = useState<ExportResolution>('4k');
   const [showPropPicker, setShowPropPicker] = useState<boolean>(false);
 
   const [spawnDepth, setSpawnDepth] = useState<'front' | 'mid' | 'back'>('front');
@@ -405,7 +408,9 @@ export function App() {
     if (!viewportRef.current) return;
     setIsExporting(true);
     setExportProgress(0);
-    await viewportRef.current.exportVideo(audioRef.current, (pct) => setExportProgress(pct));
+    await viewportRef.current.exportVideo(audioRef.current, exportRes, (pct) =>
+      setExportProgress(pct)
+    );
     setIsExporting(false);
   };
 
@@ -427,6 +432,7 @@ export function App() {
           </div>
           <span>Parallax 3D Studio</span>
           <span
+            className="brand-tag"
             style={{
               fontSize: 10,
               color: '#6ee7b7',
@@ -437,7 +443,7 @@ export function App() {
               fontWeight: 600,
             }}
           >
-            Local Studio
+            Local 8K
           </span>
         </div>
 
@@ -450,7 +456,7 @@ export function App() {
             }}
           >
             <Scissors size={14} />
-            <span>1. Cutout &amp; Split People</span>
+            <span>1. Cutout &amp; Split</span>
           </button>
           <button
             className={`tab-btn ${mode === 'stage' ? 'active' : ''}`}
@@ -514,7 +520,7 @@ export function App() {
       ) : (
         <div className="workspace">
           {/* Left Panel: PNG Upload Tray & Front-to-Back Layer Stack */}
-          <aside className="panel-left">
+          <aside className={`panel-left ${mobileStagePane !== 'layers' ? 'mobile-hidden' : ''}`}>
             <div className="panel-header">
               <span>Add Your Own PNGs</span>
               <select
@@ -757,7 +763,7 @@ export function App() {
           </aside>
 
           {/* Center 3D Viewport + Timeline */}
-          <main className="center-stage">
+          <main className={`center-stage ${mobileStagePane !== 'stage' ? 'mobile-hidden' : ''}`}>
             <div className="viewport-wrap">
               <ParallaxViewport
                 ref={viewportRef}
@@ -780,6 +786,8 @@ export function App() {
               audioName={audioName}
               isExporting={isExporting}
               exportProgress={exportProgress}
+              exportRes={exportRes}
+              onExportResChange={setExportRes}
               onTogglePlay={() => setIsPlaying((p) => !p)}
               onSeek={(t) => setCurrentTime(t)}
               onSelectKeyframe={setSelectedKeyframeId}
@@ -808,7 +816,7 @@ export function App() {
           </main>
 
           {/* Right Inspector Panel */}
-          <aside className="panel-right">
+          <aside className={`panel-right ${mobileStagePane !== 'edit' ? 'mobile-hidden' : ''}`}>
             {selectedLayer && (
               <>
                 <div className="panel-header">
@@ -1070,6 +1078,7 @@ export function App() {
                       }
                     >
                       <option value="none">None (Static)</option>
+                      <option value="float">Idle Float Only</option>
                       <option value="pop">Pop Bounce</option>
                       <option value="slide-left">Whip Slide Left</option>
                       <option value="slide-right">Whip Slide Right</option>
@@ -1240,6 +1249,28 @@ export function App() {
               </>
             )}
           </aside>
+
+          {/* Mobile Bottom Switcher */}
+          <div className="mobile-nav">
+            <button
+              className={`btn ${mobileStagePane === 'stage' ? 'btn-primary' : ''}`}
+              onClick={() => setMobileStagePane('stage')}
+            >
+              3D Stage
+            </button>
+            <button
+              className={`btn ${mobileStagePane === 'layers' ? 'btn-primary' : ''}`}
+              onClick={() => setMobileStagePane('layers')}
+            >
+              Layers &amp; PNGs
+            </button>
+            <button
+              className={`btn ${mobileStagePane === 'edit' ? 'btn-primary' : ''}`}
+              onClick={() => setMobileStagePane('edit')}
+            >
+              Edit &amp; Depth
+            </button>
+          </div>
         </div>
       )}
     </div>

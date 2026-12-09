@@ -11,6 +11,7 @@ import {
   Trash2,
   Image as ImageIcon,
   CheckCircle2,
+  PackageCheck,
 } from 'lucide-react';
 import {
   ExtractedPerson,
@@ -22,7 +23,10 @@ import {
 } from '../utils/segmentation';
 
 interface CutoutStudioProps {
-  onSendToStage: (bg: { dataUrl: string; width: number; height: number } | null, people: ExtractedPerson[]) => void;
+  onSendToStage: (
+    bg: { dataUrl: string; width: number; height: number } | null,
+    people: ExtractedPerson[]
+  ) => void;
 }
 
 type ToolMode = 'split' | 'brush' | 'eraser';
@@ -39,7 +43,9 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
   const [splitLinesX, setSplitLinesX] = useState<number[]>([]);
   const [tool, setTool] = useState<ToolMode>('split');
   const [brushSize, setBrushSize] = useState<number>(28);
+  const [haloExpand, setHaloExpand] = useState<number>(7);
   const [viewTab, setViewTab] = useState<'editor' | 'background' | 'people'>('editor');
+  const [mobilePane, setMobilePane] = useState<'canvas' | 'tools'>('canvas');
 
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -57,25 +63,23 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
     ctx.clearRect(0, 0, disp.width, disp.height);
     ctx.drawImage(orig, 0, 0);
 
-    // Draw semi-transparent tint over background (non-mask) if mask exists
     const mask = maskCanvasRef.current;
     if (mask) {
       const overlay = document.createElement('canvas');
       overlay.width = orig.width;
       overlay.height = orig.height;
       const oCtx = overlay.getContext('2d')!;
-      oCtx.fillStyle = 'rgba(99, 102, 241, 0.32)';
+      oCtx.fillStyle = 'rgba(99, 102, 241, 0.35)';
       oCtx.fillRect(0, 0, overlay.width, overlay.height);
       oCtx.globalCompositeOperation = 'destination-in';
       oCtx.drawImage(mask, 0, 0);
       ctx.drawImage(overlay, 0, 0);
     }
 
-    // Draw manual split lines
     if (splitLinesX.length > 0) {
       ctx.save();
       ctx.strokeStyle = '#f43f5e';
-      ctx.lineWidth = Math.max(3, Math.round(orig.width / 320));
+      ctx.lineWidth = Math.max(3, Math.round(orig.width / 280));
       ctx.setLineDash([12, 8]);
       for (const nx of splitLinesX) {
         const px = nx * orig.width;
@@ -90,7 +94,7 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
 
   useEffect(() => {
     redrawDisplay();
-  }, [sourceUrl, splitLinesX, bgDataUrl, people]);
+  }, [sourceUrl, splitLinesX, bgDataUrl, people, viewTab]);
 
   const handleFileUpload = async (file: File) => {
     const url = await fileToDataUrl(file);
@@ -111,6 +115,7 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
     setPeople([]);
     setSplitLinesX([]);
     setViewTab('editor');
+    setStatusMsg('Photo loaded! Tap "Auto Separate Bg & People".');
     setTimeout(redrawDisplay, 20);
   };
 
@@ -135,7 +140,7 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
       setStatusMsg('Inpainting clean background behind people...');
       setProgress(94);
       await new Promise((r) => setTimeout(r, 20));
-      const cleanBg = createCleanBackground(originalCanvas, foregroundMaskCanvas, 7);
+      const cleanBg = createCleanBackground(originalCanvas, foregroundMaskCanvas, haloExpand);
       setBgDataUrl(cleanBg);
 
       setStatusMsg('Separating each person into individual PNGs...');
@@ -145,7 +150,7 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
       setPeople(extracted);
 
       setProgress(100);
-      setStatusMsg(`Separated 1 background + ${extracted.length} person PNG(s)!`);
+      setStatusMsg(`Ready: 1 clean background + ${extracted.length} person PNG(s)!`);
       redrawDisplay();
     } catch (err: any) {
       console.error(err);
@@ -160,19 +165,19 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
     const mask = maskCanvasRef.current;
     if (!orig || !mask) return;
 
-    const cleanBg = createCleanBackground(orig, mask, 7);
+    const cleanBg = createCleanBackground(orig, mask, haloExpand);
     const extracted = splitForegroundIntoPeople(orig, mask, splitLinesX);
     setBgDataUrl(cleanBg);
     setPeople(extracted);
-    setStatusMsg(`Updated: 1 background + ${extracted.length} person PNG(s).`);
+    setStatusMsg(`Updated: 1 clean background + ${extracted.length} person PNG(s).`);
   };
 
-  const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const getCanvasCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = displayCanvasRef.current!;
     const rect = canvas.getBoundingClientRect();
     const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
     const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
-    return { x, y, nx: (e.clientX - rect.left) / rect.width };
+    return { x, y, nx: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) };
   };
 
   const paintMaskAt = (x: number, y: number, mode: 'brush' | 'eraser') => {
@@ -195,8 +200,9 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
     redrawDisplay();
   };
 
-  const handleCanvasDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!origCanvasRef.current) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
     const { x, y, nx } = getCanvasCoords(e);
 
     if (tool === 'split') {
@@ -214,13 +220,13 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
     paintMaskAt(x, y, tool);
   };
 
-  const handleCanvasMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isDrawingRef.current || tool === 'split') return;
     const { x, y } = getCanvasCoords(e);
     paintMaskAt(x, y, tool);
   };
 
-  const handleCanvasUp = () => {
+  const handlePointerUp = () => {
     isDrawingRef.current = false;
   };
 
@@ -231,10 +237,21 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
     a.click();
   };
 
+  const handleDownloadAllPngs = () => {
+    if (bgDataUrl) {
+      downloadDataUrl(bgDataUrl, 'background-clean.png');
+    }
+    people.forEach((p, idx) => {
+      setTimeout(() => {
+        downloadDataUrl(p.dataUrl, `${p.name.toLowerCase().replace(/\s+/g, '-')}.png`);
+      }, (idx + 1) * 180);
+    });
+  };
+
   return (
-    <div className="workspace" style={{ flexDirection: 'row' }}>
+    <div className="workspace">
       {/* Left Tool & Action Sidebar */}
-      <div className="panel-left" style={{ width: 290 }}>
+      <div className={`panel-left ${mobilePane !== 'tools' ? 'mobile-hidden' : ''}`}>
         <div className="panel-header">
           <span>1. Photo &amp; Local AI Cutout</span>
           <Scissors size={14} />
@@ -243,7 +260,7 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
         <div className="control-group">
           <label className="btn btn-primary" style={{ width: '100%', cursor: 'pointer' }}>
             <Upload size={14} />
-            <span>Upload Full Group Photo</span>
+            <span>Upload Group Photo</span>
             <input
               type="file"
               accept="image/*"
@@ -259,7 +276,7 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
             style={{ width: '100%' }}
           >
             <Sparkles size={14} />
-            <span>{isProcessing ? 'Processing Locally...' : 'Auto Separate Bg & People'}</span>
+            <span>{isProcessing ? 'Separating Locally...' : 'Auto Separate Bg & People'}</span>
           </button>
 
           {isProcessing && (
@@ -294,8 +311,8 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
                 alignItems: 'center',
                 gap: 6,
                 background: 'rgba(16,185,129,0.1)',
-                padding: '6px 8px',
-                borderRadius: 6,
+                padding: '7px 9px',
+                borderRadius: 8,
               }}
             >
               <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
@@ -305,14 +322,14 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
         </div>
 
         <div className="panel-header">
-          <span>2. Split &amp; Refine Tools</span>
+          <span>2. Split &amp; Refine Mask</span>
         </div>
         <div className="control-group">
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
             <button
               className={`btn ${tool === 'split' ? 'btn-primary' : ''}`}
               onClick={() => setTool('split')}
-              title="Click between two touching people to split them"
+              title="Tap between touching people to split them"
             >
               <SplitSquareVertical size={13} />
               <span>Split</span>
@@ -350,9 +367,22 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
             </div>
           )}
 
+          <div className="control-row">
+            <span className="control-label">Bg Halo Fix</span>
+            <input
+              type="range"
+              min={2}
+              max={16}
+              value={haloExpand}
+              onChange={(e) => setHaloExpand(Number(e.target.value))}
+              style={{ flex: 1 }}
+            />
+            <span className="control-val">{haloExpand}px</span>
+          </div>
+
           {tool === 'split' && (
             <p style={{ margin: 0, fontSize: 11, color: 'var(--text-1)', lineHeight: 1.45 }}>
-              Click on the photo between two overlapping people to add a red split line, then click{' '}
+              Tap between two overlapping people to drop a split line, then tap{' '}
               <b>Re-Split People</b>.
             </p>
           )}
@@ -377,7 +407,23 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
           </div>
         </div>
 
-        <div style={{ marginTop: 'auto', padding: 12, borderTop: '1px solid var(--border)' }}>
+        <div
+          style={{
+            marginTop: 'auto',
+            padding: 12,
+            borderTop: '1px solid var(--border)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          {(bgDataUrl || people.length > 0) && (
+            <button className="btn" style={{ width: '100%' }} onClick={handleDownloadAllPngs}>
+              <PackageCheck size={14} />
+              <span>Download All PNGs ({people.length + (bgDataUrl ? 1 : 0)})</span>
+            </button>
+          )}
+
           <button
             className="btn btn-primary"
             style={{ width: '100%', padding: '10px 12px', fontSize: 13 }}
@@ -396,7 +442,7 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
       </div>
 
       {/* Center Interactive Canvas */}
-      <div className="center-stage">
+      <div className={`center-stage ${mobilePane !== 'canvas' ? 'mobile-hidden' : ''}`}>
         <div
           style={{
             padding: '8px 14px',
@@ -405,6 +451,8 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
           }}
         >
           <div className="tab-group">
@@ -412,48 +460,58 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
               className={`tab-btn ${viewTab === 'editor' ? 'active' : ''}`}
               onClick={() => setViewTab('editor')}
             >
-              Mask &amp; Split Editor
+              Mask &amp; Split
             </button>
             <button
               className={`tab-btn ${viewTab === 'background' ? 'active' : ''}`}
               onClick={() => setViewTab('background')}
               disabled={!bgDataUrl}
             >
-              Clean Background
+              Background
             </button>
             <button
               className={`tab-btn ${viewTab === 'people' ? 'active' : ''}`}
               onClick={() => setViewTab('people')}
               disabled={people.length === 0}
             >
-              People PNGs ({people.length})
+              People ({people.length})
             </button>
           </div>
           <span style={{ fontSize: 11, color: 'var(--text-1)' }}>
-            {sourceUrl ? `${imgSize.w} × ${imgSize.h}px` : 'No image loaded'}
+            {sourceUrl ? `${imgSize.w} × ${imgSize.h}px` : 'No photo loaded'}
           </span>
         </div>
 
-        <div className="viewport-wrap" style={{ overflow: 'auto' }}>
+        <div
+          className="viewport-wrap"
+          style={{ overflow: 'auto' }}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            const f = e.dataTransfer.files?.[0];
+            if (f && f.type.startsWith('image/')) handleFileUpload(f);
+          }}
+        >
           {!sourceUrl && (
             <label
               style={{
-                border: '2px dashed var(--border)',
-                borderRadius: 16,
-                padding: '48px 36px',
+                border: '2px dashed var(--border-bright)',
+                borderRadius: 18,
+                padding: '40px 28px',
                 textAlign: 'center',
                 maxWidth: 440,
                 cursor: 'pointer',
-                background: 'rgba(17,20,29,0.7)',
+                background: 'rgba(14,18,27,0.75)',
+                boxShadow: '0 16px 40px rgba(0,0,0,0.45)',
               }}
             >
-              <ImageIcon size={40} style={{ color: 'var(--accent)', marginBottom: 12 }} />
-              <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>
-                Drop or Upload Your Full Group Photo
+              <ImageIcon size={42} style={{ color: 'var(--accent)', marginBottom: 12 }} />
+              <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>
+                Drop or Upload Your Group Photo
               </div>
-              <div style={{ fontSize: 12, color: 'var(--text-1)', lineHeight: 1.5 }}>
-                Runs 100% locally in your browser. Separates the clean background (with inpainting)
-                and cuts each person into an individual transparent PNG.
+              <div style={{ fontSize: 12.5, color: 'var(--text-1)', lineHeight: 1.55 }}>
+                100% local in your browser. Automatically removes &amp; inpaints the background and
+                cuts each person into an individual transparent PNG.
               </div>
               <input
                 type="file"
@@ -467,16 +525,17 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
           {sourceUrl && viewTab === 'editor' && (
             <canvas
               ref={displayCanvasRef}
-              onMouseDown={handleCanvasDown}
-              onMouseMove={handleCanvasMove}
-              onMouseUp={handleCanvasUp}
-              onMouseLeave={handleCanvasUp}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
               style={{
                 maxWidth: '100%',
                 maxHeight: '100%',
-                borderRadius: 8,
+                borderRadius: 10,
                 boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
                 cursor: tool === 'split' ? 'col-resize' : 'crosshair',
+                touchAction: 'none',
               }}
             />
           )}
@@ -488,8 +547,8 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
                 alt="Clean Background"
                 style={{
                   maxWidth: '100%',
-                  maxHeight: 'calc(100vh - 180px)',
-                  borderRadius: 8,
+                  maxHeight: 'calc(100vh - 200px)',
+                  borderRadius: 10,
                   boxShadow: '0 12px 40px rgba(0,0,0,0.6)',
                 }}
               />
@@ -507,8 +566,8 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
-                gap: 14,
+                gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))',
+                gap: 12,
                 width: '100%',
                 alignSelf: 'flex-start',
               }}
@@ -519,7 +578,7 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
                   style={{
                     background: 'var(--bg-1)',
                     border: '1px solid var(--border)',
-                    borderRadius: 10,
+                    borderRadius: 12,
                     padding: 10,
                     display: 'flex',
                     flexDirection: 'column',
@@ -528,8 +587,8 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
                 >
                   <div
                     style={{
-                      height: 180,
-                      borderRadius: 6,
+                      height: 170,
+                      borderRadius: 8,
                       background:
                         'repeating-conic-gradient(#1f2433 0% 25%, #151924 0% 50%) 50% / 14px 14px',
                       display: 'grid',
@@ -551,8 +610,13 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
                       </div>
                     </div>
                     <button
-                      className="btn"
-                      onClick={() => downloadDataUrl(p.dataUrl, `${p.name.toLowerCase().replace(/\s+/g, '-')}.png`)}
+                      className="btn btn-sm"
+                      onClick={() =>
+                        downloadDataUrl(
+                          p.dataUrl,
+                          `${p.name.toLowerCase().replace(/\s+/g, '-')}.png`
+                        )
+                      }
                       title="Download PNG"
                     >
                       <Download size={13} />
@@ -563,6 +627,22 @@ export const CutoutStudio: React.FC<CutoutStudioProps> = ({ onSendToStage }) => 
             </div>
           )}
         </div>
+      </div>
+
+      {/* Mobile Bottom Switcher */}
+      <div className="mobile-nav" style={{ gridTemplateColumns: '1fr 1fr' }}>
+        <button
+          className={`btn ${mobilePane === 'canvas' ? 'btn-primary' : ''}`}
+          onClick={() => setMobilePane('canvas')}
+        >
+          Photo &amp; Preview
+        </button>
+        <button
+          className={`btn ${mobilePane === 'tools' ? 'btn-primary' : ''}`}
+          onClick={() => setMobilePane('tools')}
+        >
+          Cutout Tools
+        </button>
       </div>
     </div>
   );

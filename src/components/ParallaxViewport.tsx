@@ -1,10 +1,14 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import * as THREE from 'three';
-import { AspectRatio, ProjectState, SceneLayer } from '../types';
+import { AspectRatio, ExportResolution, ProjectState, SceneLayer } from '../types';
 import { computeLayerTransformAtTime, sampleCameraAtTime } from '../utils/animation';
 
 export interface ParallaxViewportHandle {
-  exportVideo: (audioEl: HTMLAudioElement | null, onProgress: (pct: number) => void) => Promise<void>;
+  exportVideo: (
+    audioEl: HTMLAudioElement | null,
+    resolution: ExportResolution,
+    onProgress: (pct: number) => void
+  ) => Promise<void>;
 }
 
 interface ParallaxViewportProps {
@@ -54,6 +58,8 @@ export const ParallaxViewport = forwardRef<ParallaxViewportHandle, ParallaxViewp
     timeRef.current = currentTime;
     const isPlayingRef = useRef(isPlaying);
     isPlayingRef.current = isPlaying;
+    const selectedLayerIdRef = useRef(selectedLayerId);
+    selectedLayerIdRef.current = selectedLayerId;
 
     const mouseTargetRef = useRef({ x: 0, y: 0 });
     const mouseSmoothRef = useRef({ x: 0, y: 0 });
@@ -141,30 +147,21 @@ export const ParallaxViewport = forwardRef<ParallaxViewportHandle, ParallaxViewp
           const tr = computeLayerTransformAtTime(layer, timeRef.current, 8);
           let finalScale = tr.scale;
 
-          // Keep background layers full-bleed across the entire 3D camera frustum
-          // even when zoomed out for wide 3-person shots or panning/tilting
+          // Keep background layers large enough to cover wide zoom-outs & pans
+          // using a constant floor (no per-frame breathing/pulsing)
           if (layer.kind === 'background') {
-            const dist = Math.max(0.5, camera.position.z - tr.z);
-            const halfFovRad = THREE.MathUtils.degToRad(camera.fov * 0.5);
-            const visH = 2 * dist * Math.tan(halfFovRad);
-            const visW = visH * camera.aspect;
+            finalScale = Math.max(finalScale, 1.85);
+          }
 
-            const extraY =
-              Math.abs(camera.position.y - tr.y) * 2 +
-              dist * Math.tan(THREE.MathUtils.degToRad(Math.abs(camState.pitch))) * 2;
-            const extraX =
-              Math.abs(camera.position.x - tr.x) * 2 +
-              dist * Math.tan(THREE.MathUtils.degToRad(Math.abs(camState.yaw))) * 2;
-
-            const rollPad = 1 + Math.abs(Math.sin(THREE.MathUtils.degToRad(camState.roll))) * 0.4;
-            const reqH = (visH + extraY) * 1.08 * rollPad;
-            const reqW = (visW + extraX) * 1.08 * rollPad;
-
-            const layerAspect = Math.max(0.05, layer.width / Math.max(1, layer.height));
-            const basePlaneW = BASE_WORLD_HEIGHT * layerAspect;
-            const minScaleH = reqH / BASE_WORLD_HEIGHT;
-            const minScaleW = reqW / basePlaneW;
-            finalScale = Math.max(finalScale, minScaleH, minScaleW);
+          // When paused, keep the currently selected layer visible so it can be positioned
+          // even if its entrance animation starts later on the timeline
+          const isEditingHidden =
+            !isPlayingRef.current &&
+            selectedLayerIdRef.current === layer.id &&
+            tr.opacity < 0.05;
+          const finalOpacity = isEditingHidden ? 0.55 : tr.opacity;
+          if (isEditingHidden && finalScale < 0.05) {
+            finalScale = layer.scale * (layer.autoCompensateZ ? Math.max(0.15, (8 - layer.z) / 8) : 1);
           }
 
           mesh.position.set(tr.x, tr.y, tr.z);
@@ -172,8 +169,8 @@ export const ParallaxViewport = forwardRef<ParallaxViewportHandle, ParallaxViewp
           mesh.scale.set(finalScale, finalScale, 1);
           mesh.renderOrder = orderIdx;
           const mat = mesh.material as THREE.MeshBasicMaterial;
-          mat.opacity = tr.opacity;
-          mesh.visible = tr.opacity > 0.005;
+          mat.opacity = finalOpacity;
+          mesh.visible = finalOpacity > 0.005;
         });
 
         renderer.render(scene, camera);
@@ -268,9 +265,16 @@ export const ParallaxViewport = forwardRef<ParallaxViewportHandle, ParallaxViewp
     }, [project.layers]);
 
     useImperativeHandle(ref, () => ({
-      exportVideo: async (audioEl, onProgress) => {
+      exportVideo: async (audioEl, resolution, onProgress) => {
         const canvas = canvasRef.current;
-        if (!canvas) return;
+        const renderer = rendererRef.current;
+        const camera = cameraRef.current;
+        if (!canvas || !renderer || !camera) return;
+
+        const mult = resolution === '8k' ? 4 : resolution === '4k' ? 2 : 1;
+        const expW = Math.min(7680, dims.w * mult);
+        const expH = Math.min(7680, dims.h * mult);
+        renderer.setSize(expW, expH, false);
 
         onPlayingChange(false);
         timeRef.current = 0;
@@ -289,9 +293,11 @@ export const ParallaxViewport = forwardRef<ParallaxViewportHandle, ParallaxViewp
         const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
           ? 'video/webm;codecs=vp9'
           : 'video/webm';
+        const bitrate =
+          resolution === '8k' ? 60_000_000 : resolution === '4k' ? 28_000_000 : 10_000_000;
         const recorder = new MediaRecorder(stream, {
           mimeType: mime,
-          videoBitsPerSecond: 10_000_000,
+          videoBitsPerSecond: bitrate,
         });
         const chunks: BlobPart[] = [];
         recorder.ondataavailable = (e) => {
@@ -300,11 +306,14 @@ export const ParallaxViewport = forwardRef<ParallaxViewportHandle, ParallaxViewp
 
         return new Promise<void>((resolve) => {
           recorder.onstop = () => {
+            renderer.setSize(dims.w, dims.h, false);
             const blob = new Blob(chunks, { type: 'video/webm' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${projectRef.current.name.toLowerCase().replace(/\s+/g, '-')}.webm`;
+            a.download = `${projectRef.current.name
+              .toLowerCase()
+              .replace(/\s+/g, '-')}-${resolution}.webm`;
             a.click();
             URL.revokeObjectURL(url);
             onPlayingChange(false);
@@ -335,7 +344,7 @@ export const ParallaxViewport = forwardRef<ParallaxViewportHandle, ParallaxViewp
       },
     }));
 
-    const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
       const rect = e.currentTarget.getBoundingClientRect();
       const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
@@ -352,22 +361,24 @@ export const ParallaxViewport = forwardRef<ParallaxViewportHandle, ParallaxViewp
       }
     };
 
-    const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if (!selectedLayerId || project.mouseParallax) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
       dragRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
     };
 
-    const handleMouseUp = () => {
+    const handlePointerUp = () => {
       dragRef.current.active = false;
     };
 
     return (
       <div
         ref={containerRef}
-        onMouseMove={handleMouseMove}
-        onMouseDown={handleMouseDown}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={() => {
+        onPointerMove={handlePointerMove}
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onPointerLeave={() => {
           dragRef.current.active = false;
           mouseTargetRef.current = { x: 0, y: 0 };
         }}
@@ -387,11 +398,12 @@ export const ParallaxViewport = forwardRef<ParallaxViewportHandle, ParallaxViewp
           height: dims.w >= dims.h ? 'auto' : '100%',
           maxWidth: '100%',
           maxHeight: '100%',
-          borderRadius: 10,
+          borderRadius: 12,
           overflow: 'hidden',
           boxShadow: '0 18px 50px rgba(0,0,0,0.75)',
           border: '1px solid var(--border)',
           cursor: project.mouseParallax ? 'move' : selectedLayerId ? 'grab' : 'default',
+          touchAction: 'none',
         }}
       >
         <canvas

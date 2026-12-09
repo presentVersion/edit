@@ -15,6 +15,8 @@ export type EasingType = 'linear' | 'easeInOut' | 'whip' | 'bounce' | 'easeOut';
 
 export type AspectRatio = '16:9' | '9:16' | '1:1' | '4:5';
 
+export type ExportResolution = '1080p' | '4k' | '8k';
+
 export interface SceneLayer {
   id: string;
   name: string;

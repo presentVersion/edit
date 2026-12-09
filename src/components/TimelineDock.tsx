@@ -9,7 +9,7 @@ import {
   Music,
   Film,
 } from 'lucide-react';
-import { CameraKeyframe, ProjectState } from '../types';
+import { CameraKeyframe, ExportResolution, ProjectState } from '../types';
 
 interface TimelineDockProps {
   project: ProjectState;
@@ -19,6 +19,8 @@ interface TimelineDockProps {
   audioName: string | null;
   isExporting: boolean;
   exportProgress: number;
+  exportRes: ExportResolution;
+  onExportResChange: (res: ExportResolution) => void;
   onTogglePlay: () => void;
   onSeek: (t: number) => void;
   onSelectKeyframe: (id: string | null) => void;
@@ -38,6 +40,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   audioName,
   isExporting,
   exportProgress,
+  exportRes,
+  onExportResChange,
   onTogglePlay,
   onSeek,
   onSelectKeyframe,
@@ -71,7 +75,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           gap: 8,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <button className="btn" onClick={() => onSeek(0)} title="Jump to start">
             <SkipBack size={13} />
           </button>
@@ -103,7 +107,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           </select>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <button className="btn" onClick={onAddKeyframe}>
             <Plus size={13} />
             <span>Add Cam Keyframe</span>
@@ -137,6 +141,17 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             />
           </label>
 
+          <select
+            className="select-input"
+            value={exportRes}
+            onChange={(e) => onExportResChange(e.target.value as ExportResolution)}
+            title="Export Resolution"
+          >
+            <option value="1080p">1080p</option>
+            <option value="4k">4K</option>
+            <option value="8k">8K</option>
+          </select>
+
           <button
             className="btn btn-emerald"
             disabled={isExporting}
@@ -144,7 +159,9 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           >
             <Film size={13} />
             <span>
-              {isExporting ? `Exporting ${exportProgress}%...` : 'Export Video (.webm)'}
+              {isExporting
+                ? `Exporting ${exportRes.toUpperCase()} ${exportProgress}%...`
+                : `Export ${exportRes.toUpperCase()}`}
             </span>
           </button>
         </div>
